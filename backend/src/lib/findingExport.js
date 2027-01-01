@@ -247,11 +247,16 @@ function findingMarkdown(vulnerability, ordinal) {
   return `${lines.join('\n').trim()}\n`;
 }
 
+function isPartialExport(scan) {
+  return scan.status !== 'completed' || Number(scan.failedJobs) > 0;
+}
+
 function scanManifest(scan) {
   return {
     id: scan.id,
     status: scan.status,
-    completeness: scan.status === 'completed' ? 'complete' : 'partial',
+    completeness: isPartialExport(scan) ? 'partial' : 'complete',
+    failedJobs: Number(scan.failedJobs) || 0,
     repository: {
       display: shareSafeRepositoryDisplay(scan),
       kind: scan.repoKind,
@@ -269,7 +274,7 @@ function scanManifest(scan) {
 }
 
 function readmeMarkdown(scan, findings, findingDirectories) {
-  const partial = scan.status !== 'completed';
+  const partial = isPartialExport(scan);
   const lines = [
     `# ${markdownText(shareSafeRepositoryDisplay(scan), 'Scan')} findings`,
     '',
@@ -405,7 +410,7 @@ export function createFindingExport(
   );
   if (ordered.length > findingLimit) throw new FindingExportTooManyFindingsError(findingLimit);
   const repoSlug = exportSlug(shareSafeRepositoryDisplay(scan), 'scan');
-  const partialSuffix = scan.status === 'completed' ? '' : '-partial';
+  const partialSuffix = isPartialExport(scan) ? '-partial' : '';
   const root = `${repoSlug}-scan-${exportSlug(scan.id, 'unknown')}-findings${partialSuffix}`;
   const findingDirectories = ordered.map((vulnerability, index) => {
     const ordinal = `${index + 1}`.padStart(Math.max(2, `${ordered.length}`.length), '0');

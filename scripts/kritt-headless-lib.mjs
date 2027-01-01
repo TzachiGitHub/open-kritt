@@ -929,7 +929,12 @@ async function showScansInteractively({ client, prompter, io, rootDir }) {
   ) {
     actions.push('Stop');
   }
-  if (['failed', 'paused', 'stopped'].includes(detailed.status)) actions.push('Resume');
+  if (
+    ['failed', 'paused', 'stopped'].includes(detailed.status) ||
+    (detailed.status === 'completed' && detailed.reasoning?.code === 'completed_with_gaps')
+  ) {
+    actions.push('Resume');
+  }
   const action = await prompter.select('Scan action', actions);
   if (action === 'Back') return;
   if (action === 'Export findings') {

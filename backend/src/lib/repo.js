@@ -597,7 +597,9 @@ function scanReasoningError(scan) {
 
 function emptyStatusSummary(scan) {
   return {
-    canResume: ['failed', 'paused', 'stopped'].includes(scan.status),
+    canResume:
+      ['failed', 'paused', 'stopped'].includes(scan.status) ||
+      (scan.status === 'completed' && scan.reasoning?.code === 'completed_with_gaps'),
     totalAttempts: 0,
     completedAttempts: 0,
     runningAttempts: 0,

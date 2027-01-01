@@ -35,11 +35,17 @@ import { extractExtraKeys } from '../lib/keys.js';
 
 const SUPPLEMENTAL_POST_SCRIPT_SCAN_STATUSES = new Set(['paused', 'completed', 'stopped', 'failed']);
 
-export function scanActions(status) {
+// Number of failed jobs a completed scan skipped, or 0 when nothing was skipped.
+export function scanGapCount(scan) {
+  if (scan?.status !== 'completed' || scan.reasoning?.code !== 'completed_with_gaps') return 0;
+  return Number(scan.reasoning.failed_jobs) || 0;
+}
+
+export function scanActions(status, { hasGaps = false } = {}) {
   const active = ['prewarming_cache', 'running', 'post_processing'].includes(status);
   return {
     canPause: active,
-    canResume: ['paused', 'failed', 'stopped'].includes(status),
+    canResume: ['paused', 'failed', 'stopped'].includes(status) || (status === 'completed' && hasGaps),
     canStop: ['queued', 'pending', 'prewarming_cache', 'running', 'rate_limited', 'paused', 'post_processing'].includes(
       status
     ),
@@ -61,6 +67,9 @@ export function scanFindingExportAvailability(scan) {
       ready: true,
       message: `Download a partial export from this ${scan.status} scan. Some findings or post-processing artifacts may be missing.`,
     };
+  }
+  if (scanGapCount(scan)) {
+    return { ready: true, message: 'Download a partial export. This scan skipped failed jobs.' };
   }
   return {
     ready: true,
@@ -307,7 +316,8 @@ export default function ScanDetail() {
 
   const list = vulns || [];
   const extraEntries = scan.extra && typeof scan.extra === 'object' ? Object.entries(scan.extra) : [];
-  const actions = scanActions(scan.status);
+  const gapCount = scanGapCount(scan);
+  const actions = scanActions(scan.status, { hasGaps: gapCount > 0 });
   const exportAvailability = scanFindingExportAvailability(scan);
   const agentSkills =
     Array.isArray(scan.agentSkills) && scan.agentSkills.length
@@ -573,7 +583,7 @@ export default function ScanDetail() {
                     : 'Continue from completed steps and retry failed work'
                 }
               >
-                {busy ? '…' : 'Resume'}
+                {busy ? '…' : gapCount ? 'Retry failed jobs' : 'Resume'}
               </Button>
             )}
           </div>
@@ -629,6 +639,22 @@ export default function ScanDetail() {
                 </Link>
               </div>
             )}
+          </div>
+        )}
+
+        {gapCount > 0 && (
+          <div
+            style={{
+              marginTop: 14,
+              padding: '10px 12px',
+              borderRadius: 8,
+              color: 'var(--pend)',
+              background: 'var(--pend-bg)',
+              fontSize: 12.5,
+            }}
+          >
+            <strong>Completed with gaps.</strong> {gapCount} job{gapCount === 1 ? '' : 's'} failed every attempt and{' '}
+            {gapCount === 1 ? 'was' : 'were'} skipped, so some code was not checked. Retry failed jobs to fill the gaps.
           </div>
         )}
 

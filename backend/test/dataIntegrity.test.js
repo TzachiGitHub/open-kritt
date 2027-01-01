@@ -680,6 +680,28 @@ test('failed scans resume through pending and establish a new error-history boun
   assert.ok(calls[1].data.lastResumedAt instanceof Date);
 });
 
+test('only completed scans with skipped jobs can be resumed', async () => {
+  const resume = (reasoning) =>
+    patchScanIfPresent(
+      {
+        $queryRaw: async () => [],
+        scan: {
+          findUnique: async () => ({ id: 8n, status: 'completed', reasoning }),
+          update: async ({ data }) => data,
+        },
+        supplementalPostScriptTarget: { count: async () => 0 },
+      },
+      8n,
+      { status: 'pending' },
+      { assertAvailable: async () => {} }
+    );
+
+  const result = await resume({ code: 'completed_with_gaps', failed_jobs: 1 });
+  assert.equal(result.scan.status, 'pending');
+  assert.equal(result.scan.reasoning, Prisma.DbNull);
+  await assert.rejects(resume(null), (error) => error.status === 409);
+});
+
 test('scans cannot resume while supplemental findings are queued or running', async () => {
   const tx = {
     $queryRaw: async () => [],

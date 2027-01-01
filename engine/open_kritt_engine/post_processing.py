@@ -25,6 +25,7 @@ from .prompting import (
     scan_context,
     scan_revision,
 )
+from .queue import max_failed_jobs
 from .runtime_config import runtime_int
 from .schema import EXTRACTOR_HELPER_FIELD, OutputValidationError, output_schema, validate_payload
 from .workspace import (
@@ -456,7 +457,7 @@ class PostProcessor:
                 return False
             vulnerabilities = self.db.load_vulnerabilities(conn, scan_id)
             if not vulnerabilities:
-                self.db.set_scan_status_if_current(conn, scan_id, "post_processing", "completed")
+                self._complete_scan(conn, scan, scan_id)
                 conn.commit()
                 return True
             conn.commit()
@@ -477,6 +478,11 @@ class PostProcessor:
             harness,
             allow_complete=not ranking_pending,
         )
+
+    def _complete_scan(self, conn, scan: dict[str, Any], scan_id: int) -> None:
+        completed = self.db.set_scan_status_if_current(conn, scan_id, "post_processing", "completed")
+        if completed and max_failed_jobs(scan) > 0:
+            self.db.record_scan_gaps(conn, scan_id)
 
     def process_supplemental_post_script_target(
         self,
@@ -1041,7 +1047,7 @@ class PostProcessor:
             def complete_if_ready() -> bool:
                 if not allow_complete or self.db.count_running_post_process(conn, scan_id, "ranker"):
                     return False
-                self.db.set_scan_status_if_current(conn, scan_id, "post_processing", "completed")
+                self._complete_scan(conn, scan, scan_id)
                 conn.commit()
                 return True
 

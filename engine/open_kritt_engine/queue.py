@@ -2,7 +2,7 @@ import hashlib
 import re
 from typing import Any
 
-from .models import Job, State, StepResultRow, Workflow
+from .models import Job, State, Step, StepResultRow, Workflow
 from .prompting import scan_context
 
 
@@ -14,6 +14,30 @@ def repeat_runs(scan: dict[str, Any]) -> int:
     except (TypeError, ValueError):
         return 1
     return max(1, value)
+
+
+def max_failed_jobs(scan: dict[str, Any]) -> int:
+    """Return how many exhausted workflow jobs a scan may skip before it fails."""
+
+    configuration = scan.get("configuration") or {}
+    raw = configuration.get("max_failed_jobs", 0) if isinstance(configuration, dict) else 0
+    if isinstance(raw, bool):
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, value)
+
+
+def can_skip_failed_job(workflow: Workflow, step: Step) -> bool:
+    """Allow a gap only where later work does not need the missing output.
+
+    Without depth-0 output there is nothing to scan. A later consume-all depth
+    runs once over its inputs, so it could not pick up a job retried afterwards.
+    """
+
+    return step.depth > 0 and not any(other.depth > step.depth and other.consumes_all for other in workflow.steps)
 
 
 def metadata_key(step_id: int, state: State):
@@ -174,11 +198,13 @@ def build_pending_jobs(
     completed: set[tuple[int, int, str | None, int]],
     step_results: dict[tuple[int, int, str | None, int], list[StepResultRow]],
     claimed: set[tuple[int, int, str | None, int]] | None = None,
+    skipped: set[tuple[int, int, str | None, int]] | None = None,
 ) -> list[Job]:
     validate_workflow_bindings(workflow)
     pending: list[Job] = []
     if claimed is None:
         claimed = completed
+    skipped = skipped or set()
     runs = repeat_runs(scan)
     states = [State(prev_id=0, prev_table=None, repeat_run=1, context=scan_context(scan))]
     previous_depth_complete = True
@@ -208,6 +234,10 @@ def build_pending_jobs(
                 for repeat_run in range(1, runs + 1):
                     repeated_state = _state_for_repeat(state, repeat_run)
                     key = metadata_key(step.id, repeated_state)
+                    if key in skipped and key not in claimed:
+                        # Keep output from earlier repeats, but leave this failed
+                        # repeat and the ones that depend on it for a later resume.
+                        break
                     if key not in completed:
                         task_complete = False
                         depth_complete = False
