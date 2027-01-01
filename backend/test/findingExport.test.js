@@ -235,6 +235,14 @@ test('stopped and failed scans produce clearly marked partial exports', () => {
   }
 });
 
+test('completed scans that skipped failed jobs produce partial exports', () => {
+  const bundle = createFindingExport({ ...scan, failedJobs: 2 }, [finding]);
+  assert.match(bundle.filename, /-partial/);
+  const manifest = JSON.parse(bundle.files.find((file) => file.path === 'manifest.json').content());
+  assert.equal(manifest.scan.completeness, 'partial');
+  assert.equal(manifest.scan.failedJobs, 2);
+});
+
 test('finding export rejects packages above the uncompressed size cap', () => {
   assert.throws(
     () => createFindingExport(scan, [finding], { maxBytes: 100 }),

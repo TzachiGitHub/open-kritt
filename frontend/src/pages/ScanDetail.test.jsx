@@ -13,6 +13,7 @@ import {
   runSettingsDraft,
   runSettingsPayload,
   scanActions,
+  scanGapCount,
   scanFindingExportAvailability,
   supplementalFindingRunSummary,
   supplementalPostScriptAvailability,
@@ -418,6 +419,15 @@ describe('scan lifecycle actions', () => {
       canResume: false,
       canDelete: true,
     });
+  });
+
+  it('offers a retry when a completed scan skipped failed jobs', () => {
+    const scan = { status: 'completed', findings: 2, reasoning: { code: 'completed_with_gaps', failed_jobs: 2 } };
+    expect(scanGapCount(scan)).toBe(2);
+    expect(scanGapCount({ status: 'completed', reasoning: null })).toBe(0);
+    expect(scanGapCount({ ...scan, status: 'running' })).toBe(0);
+    expect(scanActions('completed', { hasGaps: true }).canResume).toBe(true);
+    expect(scanFindingExportAvailability(scan).message).toContain('partial export');
   });
 
   it('exports completed findings and marks stopped or failed scans as partial', () => {

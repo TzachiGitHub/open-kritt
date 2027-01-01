@@ -109,6 +109,9 @@ export function storageWarningPresentation(reasoning, status = 'running') {
 }
 
 export function statusMeta(status, reasoning) {
+  if (status === 'completed' && reasoning?.code === 'completed_with_gaps') {
+    return { label: 'Completed with gaps', color: 'var(--pend)', bg: 'var(--pend-bg)', pulse: 'none' };
+  }
   const map = {
     completed: { label: 'Completed', color: 'var(--ok)', bg: 'var(--ok-bg)', pulse: 'none' },
     running: { label: 'Running', color: 'var(--run)', bg: 'var(--run-bg)', pulse: 'okpulse 1.4s ease-in-out infinite' },

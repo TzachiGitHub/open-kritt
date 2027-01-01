@@ -59,6 +59,16 @@ const USER_STATUS_TRANSITIONS = Object.freeze({
   failed: new Set(['pending']),
 });
 
+export function scanHasGaps(scan) {
+  return scan?.status === 'completed' && scan.reasoning?.code === 'completed_with_gaps';
+}
+
+function canChangeScanStatus(scan, status) {
+  // A complete scan is final, but one that skipped failed jobs can retry them.
+  if (status === 'pending' && scanHasGaps(scan)) return true;
+  return Boolean(USER_STATUS_TRANSITIONS[scan.status]?.has(status));
+}
+
 function paginationInteger(value) {
   if (Array.isArray(value) || typeof value === 'object' || !/^\d+$/.test(String(value ?? ''))) return null;
   const number = Number(value);
@@ -614,7 +624,7 @@ export async function patchScanIfPresent(tx, scanId, body, { assertAvailable, av
     if (!status || !SCAN_STATUSES.includes(status)) {
       throw new ValidationError([{ field: 'status', message: `Status must be one of: ${SCAN_STATUSES.join(', ')}.` }]);
     }
-    if (status !== existing.status && !USER_STATUS_TRANSITIONS[existing.status]?.has(status)) {
+    if (status !== existing.status && !canChangeScanStatus(existing, status)) {
       throw invalidScanTransition(existing.status, status);
     }
     if (status === 'pending' && existing.status !== 'pending') {
@@ -839,6 +849,7 @@ router.get('/:id/export', async (req, res, next) => {
         select: {
           id: true,
           status: true,
+          reasoning: true,
           repoFull: true,
           repoKind: true,
           workflowId: true,
@@ -887,6 +898,7 @@ router.get('/:id/export', async (req, res, next) => {
       const exportScan = {
         id: scan.id.toString(),
         status: scan.status,
+        failedJobs: scanHasGaps(scan) ? Number(scan.reasoning.failed_jobs) || 0 : 0,
         repoDisplay: repoDisplayName(scan.repoFull, scan.repoKind),
         repoKind: scan.repoKind ?? 'remote',
         workflowId: scan.workflowId.toString(),

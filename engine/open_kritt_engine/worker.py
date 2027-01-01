@@ -59,7 +59,7 @@ from .prompting import (
     repeat_append_prompt,
 )
 from .provider_credentials import provider_environment
-from .queue import build_pending_jobs, configured_step_ids
+from .queue import build_pending_jobs, can_skip_failed_job, configured_step_ids, max_failed_jobs
 from .resource_diagnostics import publish_resource_diagnostics
 from .runner_resources import evict_newest_scan_runner
 from .runtime_config import runtime_bool, runtime_config_path, runtime_float, runtime_int, runtime_value
@@ -108,6 +108,10 @@ MEMORY_PRESSURE_EVICTION_COOLDOWN_SECONDS = 30.0
 
 class StepExecutionError(RuntimeError):
     pass
+
+
+class StepRetriesExhausted(StepExecutionError):
+    """One job failed every allowed attempt; other jobs may still be healthy."""
 
 
 class RateLimitExhausted(StepExecutionError):
@@ -1379,12 +1383,14 @@ class Worker:
                     if skip_attempted_step_ids:
                         attempted = self.db.load_attempted_metadata(conn, scan_id)
                         claimed |= {key for key in attempted if key[0] in skip_attempted_step_ids}
+                    skipped = self._skipped_jobs(conn, current)
                     step_results = self.db.load_step_results(conn, scan_id)
                     jobs = build_pending_jobs(
                         scan=current,
                         workflow=workflow,
                         completed=completed,
                         claimed=claimed,
+                        skipped=skipped,
                         step_results=step_results,
                     )
                     conn.commit()
@@ -1432,17 +1438,38 @@ class Worker:
                 if not self._worker_can_pick_job(worker_id):
                     return did_work
                 model_selection = model_selection_for_depth(current, getattr(job, "depth", 0))
-                did_claim = self.execute_job(
-                    scan=current,
-                    workflow_id=workflow.id,
-                    job=job,
-                    harness=self._harness_for_model_selection(model_selection),
-                    model_selection=model_selection,
-                )
+                harness = self._harness_for_model_selection(model_selection)
+                try:
+                    did_claim = self.execute_job(
+                        scan=current,
+                        workflow_id=workflow.id,
+                        job=job,
+                        harness=harness,
+                        model_selection=model_selection,
+                    )
+                except StepRetriesExhausted as exc:
+                    if not self._can_continue_after_failed_job(current, workflow, job):
+                        raise
+                    LOGGER.warning("scan %s continues without a failed job: %s", scan_id, exc)
+                    return True
                 if did_claim:
                     return True
             if not did_claim:
                 return did_work
+
+    def _skipped_jobs(self, conn, scan: dict[str, Any]) -> set[tuple[int, int, str | None, int]]:
+        if max_failed_jobs(scan) <= 0:
+            return set()
+        return self.db.load_skipped_metadata(conn, int(scan["id"]))
+
+    def _can_continue_after_failed_job(self, scan: dict[str, Any], workflow, job) -> bool:
+        limit = max_failed_jobs(scan)
+        if limit <= 0 or not can_skip_failed_job(workflow, job.step):
+            return False
+        with self.db.connect() as conn:
+            skipped = self._skipped_jobs(conn, scan)
+            conn.commit()
+        return len(skipped) <= limit
 
     def execute_job(self, *, scan, workflow_id, job, harness, model_selection: ModelSelection | None = None):
         step = job.step
@@ -1836,7 +1863,7 @@ class Worker:
                     error=f"step {failure_summary}",
                     run_time_ms=run_time_ms,
                     raw_token_usage=None,
-                    phase="interrupted" if exhausted_rate_limit else "failed",
+                    phase="interrupted" if exhausted_rate_limit else "retries_exhausted",
                 )
                 conn.commit()
             if exhausted_rate_limit:
@@ -1847,7 +1874,7 @@ class Worker:
                     account_home=getattr(prepared.workspace, "provider_account_home", None),
                     limit_kind=last_exception.code,
                 )
-            raise StepExecutionError(f"step {step.id} {failure_summary}")
+            raise StepRetriesExhausted(f"step {step.id} {failure_summary}")
         finally:
             if metadata_id is not None:
                 if prepared is not None:

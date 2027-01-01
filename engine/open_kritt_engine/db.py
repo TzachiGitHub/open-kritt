@@ -86,6 +86,31 @@ def _completed_scan_reasoning_sql() -> str:
     END"""
 
 
+# A later resume retries failed jobs, so only failures from the current run are gaps.
+_SKIPPED_JOBS_SQL = """
+    SELECT DISTINCT m.step_id, coalesce(m.prev_id, 0) AS prev_id, m.prev_table,
+           coalesce(m.repeat_run, 1) AS repeat_run
+    FROM workflows.step_metadata m
+    JOIN public.scans s ON s.id = m.scan_id
+    WHERE m.scan_id = %s
+      AND m.status = 'failed'
+      AND m.phase = 'retries_exhausted'
+      AND coalesce(m.kind, 'step') = 'step'
+      AND (s.last_resumed_at IS NULL OR m.run_started_at >= s.last_resumed_at)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM workflows.step_metadata done
+          WHERE done.scan_id = m.scan_id
+            AND done.step_id = m.step_id
+            AND coalesce(done.prev_id, 0) = coalesce(m.prev_id, 0)
+            AND done.prev_table IS NOT DISTINCT FROM m.prev_table
+            AND coalesce(done.repeat_run, 1) = coalesce(m.repeat_run, 1)
+            AND coalesce(done.kind, 'step') = 'step'
+            AND done.status IN ('running', 'completed')
+      )
+"""
+
+
 class Database:
     def __init__(self, database_url: str):
         self.database_url = database_url
@@ -740,6 +765,32 @@ class Database:
 
     def load_claimed_metadata(self, conn, scan_id: int) -> set[tuple[int, int, str | None, int]]:
         return self.load_metadata_keys(conn, scan_id, ("completed", "running"))
+
+    def load_skipped_metadata(self, conn, scan_id: int) -> set[tuple[int, int, str | None, int]]:
+        """Return jobs that used every attempt in the current run."""
+
+        rows = conn.execute(_SKIPPED_JOBS_SQL, (scan_id,)).fetchall()
+        return {
+            (_to_int(row["step_id"]), _to_int(row["prev_id"]), row["prev_table"], int(row["repeat_run"]))
+            for row in rows
+        }
+
+    def record_scan_gaps(self, conn, scan_id: int) -> None:
+        """Mark a completed scan whose workflow skipped failed jobs."""
+
+        conn.execute(
+            f"""
+            WITH gaps AS (SELECT count(*) AS count FROM ({_SKIPPED_JOBS_SQL}) skipped)
+            UPDATE public.scans
+            SET reasoning = coalesce(reasoning, '{{}}'::jsonb)
+                || jsonb_build_object('code', 'completed_with_gaps', 'failed_jobs', gaps.count)
+            FROM gaps
+            WHERE id = %s
+              AND status = 'completed'
+              AND gaps.count > 0
+            """,
+            (scan_id, scan_id),
+        )
 
     def load_attempted_metadata(self, conn, scan_id: int) -> set[tuple[int, int, str | None, int]]:
         rows = conn.execute(

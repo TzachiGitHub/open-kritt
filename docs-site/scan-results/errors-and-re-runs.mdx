@@ -83,6 +83,31 @@ input to later depths; only failed or unfinished work is queued again.
   </Step>
 </Steps>
 
+## Finishing with gaps
+
+By default, one workflow job that fails every allowed attempt fails the whole scan, and
+de-duplication, ranking, and post-scripts wait until you resume it. Set `max_failed_jobs` in
+the scan's [configuration](/scans/configuration) to skip a few failed jobs instead:
+
+```json
+{ "max_failed_jobs": 5 }
+```
+
+The scan then finishes the remaining work and is marked **Completed with gaps**. Its page
+shows how many jobs were skipped, and its export is marked partial. Choose **Retry failed
+jobs** to run only the skipped jobs. New findings are then de-duplicated and ranked with the
+existing ones.
+
+The scan still fails when:
+
+- more than `max_failed_jobs` jobs fail, which usually means a wider problem such as a bad login,
+- a depth 0 job fails, because later depths have nothing to work from,
+- a failed job feeds a later **all at once** step, which would run on incomplete input, or
+- a workspace cannot be prepared, or de-duplication, ranking, or a post-script fails.
+
+Set the value when you create the scan. A skipped job also gets another try if the scan pauses
+for a provider rate limit and continues automatically.
+
 ## Multiple passes
 
 Because agents are non-deterministic, a second attempt sometimes finds what the first missed.
